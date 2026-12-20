@@ -6,7 +6,7 @@ const cfg = window.STOPER;
 let settings = { ...cfg.defaultSettings };
 let categories = [];
 let items = [];
-let liveSettings = false, liveCats = false, liveItems = false;
+let liveCats = false;
 let activeCat = "all";
 let search = "";
 let cart = [];
@@ -33,10 +33,10 @@ function renderSettings() {
   if (settings.logoUrl) { logo.src = window.imgUrl(settings.logoUrl); logo.hidden = false; }
   else { logo.src = "data:image/svg+xml," + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='#f2b33d'/><text x='50' y='68' font-size='56' text-anchor='middle' fill='#123528' font-family='Arial' font-weight='bold'>S</text></svg>"); logo.hidden = false; }
   const pill = $("openPill");
-  pill.textContent = settings.isOpen ? "🟢 مفتوح الآن" : "🔴 مغلق الآن";
+  pill.textContent = settings.isOpen ? "مفتوح الآن" : "مغلق الآن";
   pill.className = "pill " + (settings.isOpen ? "open" : "closed");
-  $("hoursPill").textContent = "🕒 " + (settings.hours || "");
-  $("deliveryPill").textContent = "🛵 توصيل " + window.fmtPrice(settings.deliveryFee, cur()) + (Number(settings.minOrder) > 0 ? " • حد أدنى " + window.fmtPrice(settings.minOrder, cur()) : "");
+  $("hoursPill").textContent = settings.hours || "";
+  $("deliveryPill").textContent = "توصيل " + window.fmtPrice(settings.deliveryFee, cur()) + (Number(settings.minOrder) > 0 ? " • حد أدنى " + window.fmtPrice(settings.minOrder, cur()) : "");
   $("closedBanner").hidden = !!settings.isOpen;
   $("sampleBanner").hidden = !isSample();
 }
@@ -92,7 +92,6 @@ function renderItems() {
 
 function renderAll() { renderSettings(); renderCats(); renderItems(); renderCart(); }
 
-// ---- Cart ----
 function saveCart() { localStorage.setItem("stoper-cart", JSON.stringify(cart)); }
 function cartTotals() {
   const sub = cart.reduce((s, l) => s + Number(l.price) * l.qty, 0);
@@ -106,7 +105,7 @@ function addToCart(id, qty, note) {
   const line = cart.find((l) => l.key === key);
   if (line) line.qty += qty;
   else cart.push({ key, id, name: it.name, price: Number(it.price), image: it.image || "", qty, note: note || "" });
-  saveCart(); renderCart(); toast("تمت إضافة " + it.name + " إلى السلة ✅");
+  saveCart(); renderCart(); toast("تمت إضافة " + it.name + " إلى السلة");
 }
 function renderCart() {
   const t = cartTotals();
@@ -118,7 +117,7 @@ function renderCart() {
   $("cartItems").innerHTML = cart.map((l, i) => `<div class="cart-line">
     <img src="${window.esc(window.imgUrl(l.image) || window.FALLBACK_IMG)}" onerror="this.src='${window.FALLBACK_IMG}'" alt="">
     <div class="cart-line-main"><h4>${window.esc(l.name)}</h4>
-    ${l.note ? `<div class="muted small">📝 ${window.esc(l.note)}</div>` : ""}
+    ${l.note ? `<div class="muted small">ملاحظة: ${window.esc(l.note)}</div>` : ""}
     <div class="price">${window.fmtPrice(l.price * l.qty, cur())}</div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
       <div class="qty"><button data-dec="${i}" aria-label="إنقاص">−</button><span>${l.qty}</span><button data-inc="${i}" aria-label="زيادة">+</button></div>
@@ -136,7 +135,6 @@ function renderCart() {
   document.querySelectorAll("[data-remove]").forEach((b) => b.onclick = () => { cart.splice(+b.dataset.remove, 1); saveCart(); renderCart(); });
 }
 
-// ---- Sheets ----
 function showSheet(id) { $("overlay").hidden = false; $(id).hidden = false; document.body.style.overflow = "hidden"; }
 function closeSheets() { $("overlay").hidden = true; $("itemSheet").hidden = true; $("cartSheet").hidden = true; document.body.style.overflow = ""; }
 function openSheet(id) {
@@ -160,12 +158,10 @@ $("cartFab").onclick = () => { renderCart(); showSheet("cartSheet"); };
 $("overlay").onclick = closeSheets;
 document.querySelectorAll("[data-close]").forEach((b) => b.onclick = closeSheets);
 
-// ---- Search / filters ----
 $("searchInput").addEventListener("input", (e) => { search = e.target.value; $("clearSearch").hidden = !search; renderItems(); });
 $("clearSearch").onclick = () => { search = ""; $("searchInput").value = ""; $("clearSearch").hidden = true; renderItems(); };
 $("resetFilters").onclick = () => { search = ""; $("searchInput").value = ""; activeCat = "all"; renderCats(); renderItems(); };
 
-// ---- Order type + WhatsApp ----
 function setOrderType(t) {
   orderType = t;
   $("segDelivery").classList.toggle("active", t === "delivery");
@@ -193,39 +189,38 @@ $("whatsappBtn").onclick = () => {
   const wa = String(settings.whatsapp || "").replace(/[^0-9]/g, "");
   if (wa.length < 10) return fail("رقم واتساب المطعم غير مضبوط بعد — تواصل مع المطعم مباشرة.");
   const lines = [];
-  lines.push("🧾 طلب جديد من منيو " + settings.name);
+  lines.push("*طلب جديد من منيو " + settings.name + "*");
   lines.push("--------------------------");
   cart.forEach((l, i) => {
     lines.push(`${i + 1}) ${l.name} × ${l.qty} = ${window.fmtPrice(l.price * l.qty, cur())}`);
-    if (l.note) lines.push("   📝 " + l.note);
+    if (l.note) lines.push("   ملاحظة: " + l.note);
   });
   lines.push("--------------------------");
   lines.push("المجموع الفرعي: " + window.fmtPrice(t.sub, cur()));
   if (orderType === "delivery") lines.push("رسوم التوصيل: " + window.fmtPrice(t.fee, cur()));
-  lines.push("💰 الإجمالي: " + window.fmtPrice(t.total, cur()));
+  lines.push("*الإجمالي: " + window.fmtPrice(t.total, cur()) + "*");
   lines.push("");
-  lines.push("👤 الاسم: " + name);
-  lines.push("📱 الهاتف: " + phone);
-  lines.push(orderType === "delivery" ? "🛵 توصيل إلى: " + address : "🏪 استلام من المحل");
+  lines.push("الاسم: " + name);
+  lines.push("الهاتف: " + phone);
+  lines.push(orderType === "delivery" ? "توصيل إلى: " + address : "استلام من المحل");
   const note = $("orderNote").value.trim();
-  if (note) lines.push("📝 ملاحظات: " + note);
+  if (note) lines.push("ملاحظات: " + note);
   const url = "https://wa.me/" + wa + "?text=" + encodeURIComponent(lines.join("\n"));
   window.open(url, "_blank");
 };
 
-// ---- Live data (falls back to clearly-labelled sample data) ----
 renderAll();
 try {
   const app = initializeApp(cfg.firebase);
   const db = getFirestore(app);
   onSnapshot(doc(db, "settings", "main"), (snap) => {
-    if (snap.exists()) { settings = { ...cfg.defaultSettings, ...snap.data() }; liveSettings = true; }
+    if (snap.exists()) settings = { ...cfg.defaultSettings, ...snap.data() };
     renderAll();
   }, () => renderAll());
   onSnapshot(collection(db, "categories"), (snap) => {
     categories = snap.docs.map((d) => ({ id: d.id, ...d.data() })); liveCats = true; renderAll();
   }, () => renderAll());
   onSnapshot(collection(db, "menuItems"), (snap) => {
-    items = snap.docs.map((d) => ({ id: d.id, ...d.data() })); liveItems = true; renderAll();
+    items = snap.docs.map((d) => ({ id: d.id, ...d.data() })); renderAll();
   }, () => renderAll());
 } catch (e) { renderAll(); }
