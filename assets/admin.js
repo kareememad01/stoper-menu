@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-app.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-auth.js";
 import { getFirestore, collection, doc, onSnapshot, addDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore.js";
 
 const $ = (id) => document.getElementById(id);
@@ -8,13 +8,12 @@ const app = initializeApp(cfg.firebase);
 const auth = getAuth(app);
 const db = getFirestore(app);
 let categories = [], items = [], settings = { ...cfg.defaultSettings };
-let settingsLoaded = false;
 
-function toast(msg) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3000); }
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3400); }
 function sorted(arr) { return [...arr].sort((a, b) => (Number(a.sort || 999) - Number(b.sort || 999)) || String(a.name).localeCompare(String(b.name), "ar")); }
 function catName(id) { const c = categories.find((x) => x.id === id); return c ? c.name : "بدون قسم"; }
+function loginError(msg) { const w = $("loginWarn"); w.hidden = false; w.textContent = msg; }
 
-// Compress an uploaded image to a data URL that fits comfortably in Firestore.
 function compressImage(file, maxDim) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith("image/")) return reject(new Error("اختر ملف صورة صالحًا."));
@@ -41,7 +40,7 @@ function bindImageField(inputId, fileId, previewId, maxDim) {
   input.addEventListener("input", show); show();
   $(fileId).addEventListener("change", async (e) => {
     const file = e.target.files[0]; if (!file) return;
-    try { input.value = await compressImage(file, maxDim); show(); toast("تم تجهيز الصورة المضغوطة ✅ احفظ النموذج لتطبيقها."); }
+    try { input.value = await compressImage(file, maxDim); show(); toast("تم تجهيز الصورة المضغوطة — احفظ النموذج لتطبيقها."); }
     catch (err) { toast(err.message); }
     e.target.value = "";
   });
@@ -53,12 +52,37 @@ const refreshLogoPreview = bindImageField("setLogo", "logoFile", "logoPreview", 
 const refreshCoverPreview = bindImageField("setCover", "coverFile", "coverPreview", 1400);
 
 // ---- Auth: admin email only (also enforced by Firestore rules) ----
-$("googleBtn").onclick = async () => {
+// Mobile browsers and in-app browsers often block the Google popup, so on
+// touch devices we use the full-page redirect flow; desktop uses a popup
+// and falls back to redirect if the popup is blocked or closed.
+function googleProvider() {
+  const p = new GoogleAuthProvider();
+  p.setCustomParameters({ prompt: "select_account", login_hint: cfg.adminEmail });
+  return p;
+}
+async function startSignIn() {
   $("loginWarn").hidden = true;
-  try { await signInWithPopup(auth, new GoogleAuthProvider()); }
-  catch (e) { const w = $("loginWarn"); w.hidden = false; w.textContent = "تعذّر تسجيل الدخول: " + (e.code || e.message); }
-};
+  const btn = $("googleBtn"); btn.disabled = true; btn.textContent = "جارٍ تحويلك إلى جوجل…";
+  try { await setPersistence(auth, browserLocalPersistence); } catch (e) {}
+  const isTouch = window.matchMedia("(pointer: coarse)").matches || /Android|iPhone|iPad/i.test(navigator.userAgent);
+  if (isTouch) {
+    try { await signInWithRedirect(auth, googleProvider()); return; }
+    catch (e) { btn.disabled = false; loginError("تعذّر بدء تسجيل الدخول: " + (e.code || e.message) + " — جرّب فتح الرابط في متصفح كروم مباشرة."); return; }
+  }
+  try { await signInWithPopup(auth, googleProvider()); }
+  catch (e) {
+    if (e.code === "auth/popup-blocked" || e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") {
+      try { await signInWithRedirect(auth, googleProvider()); return; } catch (e2) {}
+    }
+    btn.disabled = false; btn.textContent = "الدخول بحساب جوجل";
+    loginError("تعذّر تسجيل الدخول: " + (e.code || e.message));
+  }
+}
+$("googleBtn").onclick = startSignIn;
 $("signOutBtn").onclick = () => signOut(auth);
+getRedirectResult(auth).catch((e) => {
+  if (e && e.code) loginError("تعذّر إكمال تسجيل الدخول: " + e.code + " — تأكد أنك اخترت حساب الأدمن " + cfg.adminEmail);
+});
 onAuthStateChanged(auth, async (user) => {
   if (user && (user.email || "").toLowerCase() === cfg.adminEmail.toLowerCase()) {
     $("loginBox").hidden = true; $("dashboard").hidden = false;
@@ -66,9 +90,9 @@ onAuthStateChanged(auth, async (user) => {
     startListeners(); initQr();
   } else {
     $("dashboard").hidden = true; $("loginBox").hidden = false;
+    const btn = $("googleBtn"); btn.disabled = false;
     if (user) {
-      const w = $("loginWarn"); w.hidden = false;
-      w.textContent = "هذا الحساب (" + user.email + ") غير مصرّح له. سجّل الدخول بحساب الأدمن.";
+      loginError("دخلت بحساب " + user.email + " وهو غير مصرّح له. اضغط الزر واختر حساب الأدمن: " + cfg.adminEmail);
       await signOut(auth);
     }
   }
@@ -81,7 +105,7 @@ function startListeners() {
   onSnapshot(collection(db, "menuItems"), (s) => { items = s.docs.map((d) => ({ id: d.id, ...d.data() })); renderAll(); });
   onSnapshot(doc(db, "settings", "main"), (s) => {
     if (s.exists()) settings = { ...cfg.defaultSettings, ...s.data() };
-    settingsLoaded = true; fillSettings(); renderStats();
+    fillSettings(); renderStats();
   });
 }
 
@@ -108,9 +132,9 @@ function renderItems() {
     <div class="admin-line-main"><h4>${window.esc(i.name)} ${i.available ? "" : "<span class='warn'>(غير متاح)</span>"}</h4>
     <div class="muted small">${window.esc(catName(i.categoryId))} • ${window.fmtPrice(i.price, settings.currency)}${Number(i.oldPrice) > Number(i.price) ? " • قبل العرض " + window.fmtPrice(i.oldPrice, settings.currency) : ""}</div>
     <div class="row-actions">
-      <button class="btn ghost" data-edit-item="${window.esc(i.id)}">✏️ تعديل</button>
-      <button class="btn ghost" data-toggle-item="${window.esc(i.id)}">${i.available ? "إخفاء/غير متاح" : "جعله متاحًا"}</button>
-      <button class="btn danger" data-del-item="${window.esc(i.id)}">🗑️ حذف</button>
+      <button class="btn ghost" data-edit-item="${window.esc(i.id)}">تعديل</button>
+      <button class="btn ghost" data-toggle-item="${window.esc(i.id)}">${i.available ? "جعله غير متاح" : "جعله متاحًا"}</button>
+      <button class="btn danger" data-del-item="${window.esc(i.id)}">حذف</button>
     </div></div></div>`).join("") : `<p class="muted">لا توجد أصناف بعد.</p>`;
   document.querySelectorAll("[data-edit-item]").forEach((b) => b.onclick = () => editItem(b.dataset.editItem));
   document.querySelectorAll("[data-del-item]").forEach((b) => b.onclick = async () => {
@@ -127,7 +151,7 @@ $("itemSearch").addEventListener("input", renderItems);
 
 function resetItemForm() {
   $("itemForm").reset(); $("itemId").value = ""; $("itemAvailable").checked = true; $("itemSort").value = 99;
-  $("itemFormTitle").textContent = "➕ إضافة صنف جديد"; $("itemCancelBtn").hidden = true; refreshItemPreview();
+  $("itemFormTitle").textContent = "إضافة صنف جديد"; $("itemCancelBtn").hidden = true; refreshItemPreview();
 }
 function editItem(id) {
   const i = items.find((x) => x.id === id); if (!i) return;
@@ -135,7 +159,7 @@ function editItem(id) {
   $("itemPrice").value = i.price ?? ""; $("itemOldPrice").value = i.oldPrice || "";
   $("itemDesc").value = i.description || ""; $("itemSort").value = i.sort ?? 99;
   $("itemAvailable").checked = !!i.available; $("itemImage").value = i.image || ""; refreshItemPreview();
-  $("itemFormTitle").textContent = "✏️ تعديل: " + i.name; $("itemCancelBtn").hidden = false;
+  $("itemFormTitle").textContent = "تعديل: " + i.name; $("itemCancelBtn").hidden = false;
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 $("itemCancelBtn").onclick = resetItemForm;
@@ -154,7 +178,7 @@ $("itemForm").addEventListener("submit", async (e) => {
     const id = $("itemId").value;
     if (id) await updateDoc(doc(db, "menuItems", id), data);
     else await addDoc(collection(db, "menuItems"), data);
-    toast("تم حفظ الصنف ويظهر الآن على المنيو العام ✅"); resetItemForm();
+    toast("تم حفظ الصنف ويظهر الآن على المنيو العام"); resetItemForm();
   } catch (err) { warn.hidden = false; warn.textContent = "تعذّر الحفظ: " + err.message; }
 });
 
@@ -164,14 +188,14 @@ function renderCats() {
     <div class="admin-line-main"><h4>${window.esc(c.name)}</h4>
     <div class="muted small">${items.filter((i) => i.categoryId === c.id).length} صنف</div>
     <div class="row-actions">
-      <button class="btn ghost" data-edit-cat="${window.esc(c.id)}">✏️ تعديل</button>
-      <button class="btn danger" data-del-cat="${window.esc(c.id)}">🗑️ حذف</button>
+      <button class="btn ghost" data-edit-cat="${window.esc(c.id)}">تعديل</button>
+      <button class="btn danger" data-del-cat="${window.esc(c.id)}">حذف</button>
     </div></div></div>`).join("") : `<p class="muted">لا توجد أقسام بعد.</p>`;
   document.querySelectorAll("[data-edit-cat]").forEach((b) => b.onclick = () => {
     const c = categories.find((x) => x.id === b.dataset.editCat); if (!c) return;
     $("catId").value = c.id; $("catName").value = c.name || ""; $("catSort").value = c.sort ?? 99;
     $("catImage").value = c.image || ""; refreshCatPreview();
-    $("catFormTitle").textContent = "✏️ تعديل قسم: " + c.name; $("catCancelBtn").hidden = false;
+    $("catFormTitle").textContent = "تعديل قسم: " + c.name; $("catCancelBtn").hidden = false;
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
   document.querySelectorAll("[data-del-cat]").forEach((b) => b.onclick = async () => {
@@ -184,7 +208,7 @@ function renderCats() {
 }
 function resetCatForm() {
   $("catForm").reset(); $("catId").value = ""; $("catSort").value = 99;
-  $("catFormTitle").textContent = "➕ إضافة قسم جديد"; $("catCancelBtn").hidden = true; refreshCatPreview();
+  $("catFormTitle").textContent = "إضافة قسم جديد"; $("catCancelBtn").hidden = true; refreshCatPreview();
 }
 $("catCancelBtn").onclick = resetCatForm;
 $("catForm").addEventListener("submit", async (e) => {
@@ -196,7 +220,7 @@ $("catForm").addEventListener("submit", async (e) => {
     const id = $("catId").value;
     if (id) await updateDoc(doc(db, "categories", id), data);
     else await addDoc(collection(db, "categories"), data);
-    toast("تم حفظ القسم ✅"); resetCatForm();
+    toast("تم حفظ القسم"); resetCatForm();
   } catch (err) { warn.hidden = false; warn.textContent = "تعذّر الحفظ: " + err.message; }
 });
 
@@ -222,11 +246,10 @@ $("settingsForm").addEventListener("submit", async (e) => {
     minOrder: Number($("setMin").value || 0), hours: $("setHours").value.trim(), isOpen: $("setOpen").checked,
     logoUrl: $("setLogo").value.trim(), coverUrl: $("setCover").value.trim(), updatedAt: serverTimestamp()
   };
-  try { await setDoc(doc(db, "settings", "main"), data, { merge: true }); toast("تم حفظ الإعدادات وتظهر على المنيو مباشرة ✅"); }
+  try { await setDoc(doc(db, "settings", "main"), data, { merge: true }); toast("تم حفظ الإعدادات وتظهر على المنيو مباشرة"); }
   catch (err) { warn.hidden = false; warn.textContent = "تعذّر الحفظ: " + err.message; }
 });
 
-// ---- Seed sample data for editing ----
 $("seedBtn").onclick = async () => {
   if (!confirm("نسخ البيانات التجريبية إلى قاعدة البيانات لتعديلها؟")) return;
   try {
@@ -235,18 +258,16 @@ $("seedBtn").onclick = async () => {
     cfg.sampleItems.forEach((i) => { const { id, ...rest } = i; batch.set(doc(db, "menuItems", id), rest); });
     batch.set(doc(db, "settings", "main"), { ...cfg.defaultSettings }, { merge: true });
     await batch.commit();
-    toast("تم استيراد البيانات التجريبية — عدّلها الآن من الأقسام والإعدادات ✅");
+    toast("تم استيراد البيانات التجريبية — عدّلها الآن من الأقسام والإعدادات");
   } catch (err) { toast("تعذّر الاستيراد: " + err.message); }
 };
 
-// ---- Tabs ----
 document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("active", x === b));
   document.querySelectorAll("[data-panel]").forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
   if (b.dataset.tab === "qr") drawQr();
 });
 
-// ---- QR ----
 function drawQr() {
   const url = $("qrUrl").value.trim() || cfg.publicUrl;
   $("qrUrlText").textContent = url;
@@ -263,4 +284,4 @@ $("qrDownload").onclick = () => {
   a.download = "stoper-menu-qr.png"; a.href = $("qrCanvas").toDataURL("image/png"); a.click();
 };
 $("qrPrintBtn").onclick = () => window.print();
-$("qrCopy").onclick = async () => { try { await navigator.clipboard.writeText($("qrUrl").value); toast("تم نسخ رابط المنيو ✅"); } catch (e) { toast($("qrUrl").value); } };
+$("qrCopy").onclick = async () => { try { await navigator.clipboard.writeText($("qrUrl").value); toast("تم نسخ رابط المنيو"); } catch (e) { toast($("qrUrl").value); } };
